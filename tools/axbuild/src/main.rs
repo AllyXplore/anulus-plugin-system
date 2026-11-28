@@ -33,9 +33,61 @@ use rand::RngCore;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use ed25519_compact::*;
 
+/// 插件规范版本：与 Anulus 应用版本是两套独立体系
+///   规范版本标识"清单能写哪些字段、能力词表有哪些词"；
+///   应用版本标识 App 本身迭代到哪一版。两者各标各的，不能互相推导。
+///   当前规范 2.2（NexusScript 同号）。
+const SPEC_VERSION: &str = "2.2";
+
+/// 工具自身版本（打包命令行工具的迭代号，与插件规范版本无关）
+const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// 插件 id 校验：与宿主安装扫描器同一口径
+///   允许：字母 / 数字 / 下划线 / 横线 / 点（反向域名写法，不强制）
+///   拒绝：空、超长、`..`、首尾点、`/`、空格等一切可能被当路径用的字符
+fn plugin_id_error(id: &str) -> Option<String> {
+    let s = id.trim();
+    if s.is_empty() {
+        return Some("插件 ID 不能为空".to_string());
+    }
+    if s.len() > 128 {
+        return Some("插件 ID 过长 (上限 128 字节)".to_string());
+    }
+    if s.contains("..") {
+        return Some(format!("插件 ID 不能包含 ..: {}", s));
+    }
+    if s.starts_with('.') || s.ends_with('.') {
+        return Some(format!("插件 ID 不能以点开头或结尾: {}", s));
+    }
+    if !s
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return Some(format!(
+            "插件 ID 只允许字母、数字、下划线、横线与点（推荐反向域名）: {}",
+            s
+        ));
+    }
+    if s.chars().any(|c| c.is_ascii_uppercase()) {
+        return Some(format!("插件 ID 只允许小写字母: {}", s));
+    }
+    None
+}
+
+/// 作者视角的额外建议：反向域名至少含一个点（不阻断打包，只提示）
+fn id_hint(id: &str) -> Option<String> {
+    if !id.contains('.') {
+        return Some(format!(
+            "提示: 插件 ID \"{}\" 不含点。推荐写成反向域名（如 com.example.{}），避免与他人撞名",
+            id, id
+        ));
+    }
+    None
+}
+
 /// Anulus 插件打包工具
 #[derive(Parser)]
-#[command(name = "axbuild", version = "1.0.0", about = "Anulus 插件打包工具 (与 App 格式对齐)")]
+#[command(name = "axbuild", version = TOOL_VERSION, about = "Anulus 插件打包工具 (插件规范 2.2)")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -122,6 +174,14 @@ fn main() {
             }
         }
         Commands::New { dest_dir, id, name, author } => {
+            // 生成前先按同一口径挡掉非法 id, 免得模板生成出一个装不上的包
+            if let Some(e) = plugin_id_error(&id) {
+                eprintln!("错误: {}", e);
+                std::process::exit(1);
+            }
+            if let Some(h) = id_hint(&id) {
+                println!("{}", h);
+            }
             cmd_gen_template(&dest_dir, &id, &name, &author);
         }
         Commands::Keypair => {
@@ -458,10 +518,13 @@ fn cmd_pack_axex(src_dir: &str, output_path: &str, master_key: &str, private_key
         Ok(m) => m,
         Err(e) => { eprintln!("错误: {}", e); std::process::exit(1); }
     };
-    // 校验 plugin_id 字符集: 允许字母数字下划线横线和中点(反向域名风格)
-    if !plugin_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.') {
-        eprintln!("错误: 插件 ID 包含非法字符, 仅允许字母数字下划线横线和中点: {}", plugin_id);
+    // 校验 plugin_id: 与宿主安装扫描器同一口径（小写 / 允许点 / 禁 ..）
+    if let Some(e) = plugin_id_error(&plugin_id) {
+        eprintln!("错误: {}", e);
         std::process::exit(1);
+    }
+    if let Some(h) = id_hint(&plugin_id) {
+        println!("{}", h);
     }
     if plugin_type != "remote" {
         if let Some(entry_file) = entry.as_ref() {
@@ -593,6 +656,75 @@ fn cmd_pack_axex(src_dir: &str, output_path: &str, master_key: &str, private_key
 // ============================================================================
 // 生成插件模板 (.ns + index.html)
 // ============================================================================
+
+/// 插件清单模板（插件规范 2.2）
+/// 与宿主内置模板保持同构：身份 / 宿主能力面 / 系统权限组 / 权限与配额 / 宿主槽位。
+/// 用占位符替换而不是 format! —— 模板里大量 `{ }` 会与格式化语法冲突，
+/// 每次都得写 `{{ }}`，改一处漏一处就是语法错。
+const NS_TEMPLATE: &str = r#"# ============================================================
+# Anulus 插件元数据（NexusScript / .ns）
+# 本文件是插件的"契约"：声明身份、可用能力、权限与配额、注册的宿主槽位。
+# 语法：键值对；对象用 { }，数组用 [ ]；# 开头为注释。
+# 写法：`key value` 与 `key=value` 等价（含 = 时只按第一个 = 切分）。
+# 版本：version 是「这个插件自己的版本」（作者定）；
+#       nsVersion 是「清单规范 / 语法版本」，当前 {spec}，与应用版本无关。
+# ============================================================
+
+# ── 身份 ──────────────────────────────────────────────
+id          "{id}"
+name        "{name}"
+version     "1.0.0"
+nsVersion   "{spec}"
+author      "{author}"
+description "插件功能描述"
+type        local
+entry       "index.html"
+runtime     auto
+
+# ── 宿主能力面：插件能调用哪些宿主接口 ────────────────
+# 必须逐项声明，容器按此放行；未声明即拒绝（窄默认）。
+# 例：network.fetch / ai.chat / clipboard.read / file.read / notify.show
+capabilities [
+]
+
+# ── 系统权限组：由宿主代理向系统申请，插件不直接触碰系统接口 ──
+# 可选值：camera / microphone / location / notification / bluetooth / contacts / calendar / sms
+system [
+]
+
+# ── 权限与配额（分类声明；未声明即不授予）────────────────
+permissions {
+  storage {
+    quota "10MB"
+  }
+  network {
+    domains []
+    rateLimit 10
+  }
+  ai {
+    callable false
+    expose []
+  }
+  # 以下按需保留，不需要的整段删除
+  clipboard {}
+  vibration {}
+  tts {}
+  media {}
+  notify {}
+  speech {}
+  file {}
+}
+
+# ── 宿主槽位注册：menu / fab / home_card / office_entry / notify / page / band ──
+surfaces {
+}
+
+signing {
+  author "{author}"
+  contact ""
+}
+"#;
+
 fn cmd_gen_template(dest_dir: &str, plugin_id: &str, plugin_name: &str, author: &str) {
     let dir = Path::new(dest_dir);
     if let Err(e) = fs::create_dir_all(dir) {
@@ -601,10 +733,12 @@ fn cmd_gen_template(dest_dir: &str, plugin_id: &str, plugin_name: &str, author: 
     }
 
     // 生成 .ns 元数据文件 (NexusScript, 空格分隔语法)
-    let ns_content = format!(
-        "id \"{}\"\nname \"{}\"\nversion \"1.0.0\"\nauthor \"{}\"\ndescription \"插件功能描述\"\ntype \"local\"\nentry \"index.html\"\nlicense {{\n  type \"MIT\"\n  github \"\"\n  updateCheck \"\"\n}}\npermissions {{\n  storage {{ quota \"10MB\" }}\n  network {{ domains [] rateLimit 10 }}\n  clipboard {{}}\n  vibration {{}}\n  tts {{}}\n  media {{}}\n  notify {{}}\n  speech {{}}\n  file {{}}\n  ai {{\n    callable false\n    functions []\n  }}\n}}\n",
-        plugin_id, plugin_name, author
-    );
+    // 模板与宿主 generate_ns_template 同构: 身份 / 能力面 / 系统权限 / 权限 / 槽位 五段
+    let ns_content = NS_TEMPLATE
+        .replace("{id}", plugin_id)
+        .replace("{name}", plugin_name)
+        .replace("{author}", author)
+        .replace("{spec}", SPEC_VERSION);
     let ns_path = dir.join(format!("{}.ns", plugin_id));
     if let Err(e) = fs::write(&ns_path, ns_content) {
         eprintln!("错误: 写入 .ns 失败: {}", e);
@@ -856,7 +990,10 @@ fn info_axex(path: &str, master_key: &str) {
     println!("文件: {}", path);
     println!("大小: {} 字节 ({:.2} KB)", file_size, file_size as f64 / 1024.0);
     println!("格式: .axex (AES-256-GCM 加密)");
-    println!("版本: {}", version);
+    println!("容器版本: {} ({}）", version, if version >= 2 { "含 Ed25519 签名" } else { "无签名" });
+    // 容器版本与插件规范版本是两件事：容器说的是"这个文件怎么装的"，
+    // 规范说的是"清单认哪些字段"。后者写在包内 .ns 的 nsVersion 里。
+    println!("插件规范: {} (axbuild {})", SPEC_VERSION, TOOL_VERSION);
     println!("插件 ID: {}", plugin_id);
     if has_signature {
         println!("签名: Ed25519 (v2)");

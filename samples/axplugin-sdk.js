@@ -8,13 +8,22 @@
  *
  * 能力：
  *   AX.call(action, args, timeoutMs?)  调用宿主能力（如 AX.call('storage.read', {filename:'a.json'})）
- *   AX.aiFunction(name, fn)           注册可被宿主 AI 反向调用的函数（需 .ns 声明 ai.callable）
+ *   AX.aiFunction(name, fn)           注册可被宿主 AI 反向调用的函数（需 .ns 的 permissions.ai.expose 声明同名工具）
+ *   AX.capabilities()                 查询自己现在能用什么（权限/系统权限/features/宿主插件规范版本）
+ *   AX.tianshu.call(to, tool, args)   跨插件指名调用（目标方需在 permissions.ai.expose 公开该工具）
  *   AX.on(event, fn)                  监听宿主事件（lifecycle / permission_result 等）
  *   AX.aiApi.register(key, name, model, desc?)  注册对外 AI 接口（需 .ns 声明 ai_api 权限）
  *   AX.aiApi.setVisible(key, visible)           控制接口是否显示给用户（随时可切）
  *   AX.aiApi.remove(key)                        注销接口
  *   AX.onAiApiRequest(handler)        接收宿主对话请求，handler({messages, model}) 返回文本或 Promise<文本>
  *                                     （用户在模型选择器选中你的接口后，对话请求会回发到这里）
+ *   AX.setOrientation(mode)           设置本插件窗口方向（'portrait'|'landscape'|'auto'|'app'）
+ *   AX.followAppOrientation()         恢复跟随 APP 设置（等价 setOrientation('app')）
+ *   AX.plugins.list()                 读取已安装的插件与小程序清单（需 .ns 声明 plugin_info）
+ *   AX.plugins.launch(target, payload?) 链式启动另一个插件/小程序并附带载荷（需 plugin_launch）
+ *   AX.plugins.onLaunch(fn)           被启动方接收 {launchId, from, target, payload, at}
+ *   AX.plugins.respondLaunch(id, data) 被启动方回应发起方
+ *   AX.plugins.onLaunchResponse(fn)   发起方接收 {launchId, from, data}
  *
  * 协议要点（与宿主严格一致）：
  *   - 请求:  {source:'axplugin', id, action, args} → 响应按 id 匹配
@@ -31,6 +40,7 @@
  *   AX.call('mic.record', {durationMs:10}) 录音(1-30秒) → 结果经事件 'mic_result' 回传 {success, mime, data(aac base64)|error}
  *   AX.call('geo.get', {})                 定位 → 同步返回 {lat, lng, accuracy, provider}，无定位返回 null
  *   示例：AX.on('camera_result', fn) 监听拍照结果（事件名与 04-API参考.md 一致）
+ *   页面方向：.ns 里写 orientation，或用 AX.setOrientation() 运行时切换（只影响本插件窗口）
  * ========================================================================== */
 (function (global) {
   'use strict';
@@ -53,9 +63,21 @@
     });
   }
 
-  // 注册可被宿主 AI 调用的函数（需 .ns 声明 ai { callable true functions [...] }）
+  // 注册可被宿主 AI 调用的函数（需 .ns 的 permissions.ai.expose 里声明同名工具；
+  // 声明与实现必须一致：多注册会被拒绝调用，声明了没实现会被标为不可用）
   function aiFunction(name, fn) {
     aiFunctions[name] = fn;
+  }
+
+  // 查询自己现在能用什么：{ permissions, system, features, spec, ns, ... }
+  // 插件规范版本在 spec / ns 里（例如 "2.2"），与应用版本是两套体系。
+  function capabilities() {
+    return call('capabilities', {});
+  }
+
+  // 跨插件指名调用：只能写死目标插件 id 与工具名（没有全量目录查询）
+  function tianshuCall(to, tool, args) {
+    return call('tianshu.call', { to: to, tool: tool, args: args || {} }, 30000);
   }
 
   // ---------------- 对外 AI 接口（需 .ns 声明 ai_api 权限） ----------------
@@ -197,10 +219,54 @@
   // 启动即预取: 多数场景下 AX.env.language 直接可用
   envGetLanguage().catch(function () {});
 
+  // ---- 页面方向 (2026-11-15) ----
+  //   .ns 里写 orientation，或用本方法运行时切换；只影响本插件自己的窗口，
+  //   不改用户的 APP 方向设置。mode: 'portrait' | 'landscape' | 'auto' | 'app'
+  function setOrientation(mode) {
+    var m = (mode === 'portrait' || mode === 'landscape' || mode === 'auto') ? mode : 'app';
+    return call('orientation.set', { mode: m }, 5000);
+  }
+
+  // ---- 插件互联 (2026-11-15) ----
+  //   每个插件一个独立窗口，重复启动只聚焦；载荷说明"为什么启动"，被启动方可回应。
+  //   需在 .ns 声明 permissions { plugin_info {} } / permissions { plugin_launch {} }
+
+  function pluginsList() {
+    return call('plugin.info', {}, 15000);
+  }
+  function pluginsLaunch(target, payload) {
+    return call('plugin.launch', { target: String(target || ''), payload: payload || {} }, 30000);
+  }
+  function onLaunch(handler) {
+    if (typeof handler === 'function') on('launch', handler);
+  }
+  function respondLaunch(launchId, data) {
+    return call('plugin.launchRespond', { launchId: String(launchId || ''), data: data || {} }, 15000);
+  }
+  function onLaunchResponse(handler) {
+    if (typeof handler === 'function') on('launch_response', handler);
+  }
+
   global.AX = {
     call: call,
     aiFunction: aiFunction,
+    capabilities: capabilities,
     on: on,
+    // 页面方向: 插件自己决定横竖, 或恢复跟随 APP (只影响本插件窗口)
+    setOrientation: setOrientation,
+    followAppOrientation: function () { return setOrientation('app'); },
+    // 插件互联: 清单 / 链式启动 / 启动载荷 / 回应
+    plugins: {
+      list: pluginsList,
+      launch: pluginsLaunch,
+      onLaunch: onLaunch,
+      respondLaunch: respondLaunch,
+      onLaunchResponse: onLaunchResponse
+    },
+    // 跨插件指名调用 (目标方需在 permissions.ai.expose 公开该工具)
+    tianshu: {
+      call: tianshuCall
+    },
     // 对外 AI 接口提供 (此前版本函数已定义但漏挂到 AX 上, 属缺陷, 2026-09-30 修复)
     aiApi: {
       register: aiApiRegister,

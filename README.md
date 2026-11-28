@@ -4,7 +4,9 @@
 
 The open-source plugin format, packaging toolchain, and developer documentation for **Anulus** — a privacy-first, local-first AI workspace on Android.
 
-Plugins are Anulus's extension mechanism: HTML plugins run in a standalone window (mini-program style) or an iframe, and talk to the host through a postMessage bridge with access to storage / network / clipboard / AI chat / speech / notifications / user profile / camera / mic / location, etc. Permissions follow a strict **declare-then-authorize** model.
+Plugins are Anulus's extension mechanism: HTML plugins run in a standalone window (mini-program style) or an iframe, and talk to the host through a postMessage bridge with access to storage / network / clipboard / AI chat / speech / notifications / user profile / camera / microphone / location / office tools / schedules / version control, etc. Permissions follow a strict **declare-then-authorize** model.
+
+> **Current plugin specification: v2.2 (NexusScript 2.2).** This version is a **separate track from the Anulus app version** — an app release does not mean a spec change. Write `nsVersion "2.2"` in your manifest instead of copying the app version.
 
 ## Repository Structure
 
@@ -49,7 +51,7 @@ Import the resulting `.axext` / `.axex` into Anulus (Plugins -> Import) and it r
 
 ## Key Features
 
-- **Two distribution formats**: `.axext` plain ZIP (open sharing); `.axex` AES-256-GCM encrypted ZIP with optional Ed25519 author signature (commercial/closed-source, prevents source leaking)
+- **Three distribution forms**: `.axext` plain ZIP (open sharing); `.axex` AES-256-GCM encrypted ZIP with optional Ed25519 author signature (commercial/closed-source, prevents source leaking); **web plugins** where you just register a URL — nothing is packaged and no code is stored on device (`docs/01-插件格式规范.md` §1.1)
 - **Strict permission model**: a plugin must declare permissions in its `.ns` manifest; the user grants them at runtime or in the manage panel. Undeclared = unusable
 - **Install-time security scan**: importing a plugin automatically runs structural validation, unknown-permission rejection, and heuristic malware checks; verdicts are displayed with severity (red warnings) and high-risk packages are blocked from installation. Manifest fields have hard limits (`name` ≤ 40 chars / `author` ≤ 30 chars / `description` capped at 2000 chars as a backstop — the install dialog shows long descriptions in an internally scrollable area; see `docs/01-插件格式规范.md` §2.4)
 - **Standalone window + injected bridge**: plugins run in their own window by default (mini-program style, usable in parallel with the host app); the bridge is injected by the host and all communication goes through postMessage. Sensitive commands (file reads / keys / terminal, etc.) are gated to the main window at the Rust layer — plugins can never reach them

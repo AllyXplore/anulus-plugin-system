@@ -1,8 +1,28 @@
-# 你好插件
+# 你好插件 —— 最小示例（插件规范 v2.2）
 id          "com.example.hello"
 name        "你好插件"
 version     "1.0.0"
+nsVersion   "2.2"
 author      "你的名字"
 description "Anulus 插件最小示例"
 type        local
 entry       "index.html"
+# orientation "app"   # 页面方向: portrait / landscape / auto / app (缺省 app = 跟随 APP)
+
+# 宿主能力面：用到哪个写哪个，没写的不给
+capabilities [ ]
+
+# 借用的系统权限（本示例不需要）
+system [ ]
+
+permissions {
+  storage { quota "1MB" }
+  # 插件互联（按需开启，默认不开；开启后仍需用户在插件管理页授权）
+  # plugin_info {}     # 读取已安装的插件与小程序清单（只读 id/名称/版本/类型）
+  # plugin_launch {}   # 链式启动其他插件/小程序，并可附带启动载荷
+}
+
+# 宿主槽位（可选）：menu / fab / home_card / office_entry / notify / page / band
+surfaces {
+  menu { title "你好插件" }
+}

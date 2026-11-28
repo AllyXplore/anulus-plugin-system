@@ -1,7 +1,7 @@
 [package]
 name = "axbuild"
-version = "1.0.0"
-description = "Anulus 插件打包工具 - 命令行打包 .axext / .axex 插件"
+version = "1.2.0"
+description = "Anulus 插件打包工具 - 命令行打包 .axext / .axex 插件（插件规范 2.2）"
 authors = ["AllyXplore"]
 edition = "2021"
 
